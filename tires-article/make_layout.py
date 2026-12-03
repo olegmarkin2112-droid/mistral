@@ -39,7 +39,7 @@ def fnt(bold):
 def ulen(text, bold):
     return fnt(bold).text_length(text, 9)
 
-def frag_parts(word, bold):
+def frag_parts(word, bold, color=None):
     """Разбиение слова на фрагменты для переносов (pyphen, ru_RU)."""
     PUNCT = "«»“”()—–…,.;:!?\"'"
     lead = trail = ""
@@ -49,22 +49,22 @@ def frag_parts(word, bold):
     while core and core[-1] in PUNCT:
         trail = core[-1] + trail; core = core[:-1]
     if len(core) < 5 or not re.search(r"[А-Яа-яЁёA-Za-z]", core):
-        return [(word, bold)]
+        return [(word, bold, color)]
     parts = hyph.inserted(core, hyphen="·").split("·")
     if len(parts) < 2:
-        return [(word, bold)]
+        return [(word, bold, color)]
     if len(parts[-1]) < 2:
         parts[-2] += parts[-1]; parts.pop()
     if len(parts[0]) < 2:
         parts[1] = parts[0] + parts[1]; parts.pop(0)
     if len(parts) < 2:
-        return [(word, bold)]
+        return [(word, bold, color)]
     frags = []
     for i, p in enumerate(parts):
         t = (lead + p) if i == 0 else p
         if i == len(parts) - 1:
             t += trail
-        frags.append((t, bold))
+        frags.append((t, bold, color))
     return frags
 
 def compose(para_segs, width, indent=9):
@@ -72,24 +72,24 @@ def compose(para_segs, width, indent=9):
     Возвращает список строк; строка = (юниты[(text, bold)], natural_width, gaps)."""
     NOSPACE_BEFORE = ".,;:!?…»)]”"
     words = []
-    for seg_text, bold in para_segs:
+    for seg_text, bold, scolor in para_segs:
         for w in seg_text.split(" "):
             if w:
-                words.append((w, bold))
+                words.append((w, bold, scolor))
     lines, cur, cur_w, gaps = [], [], 0.0, 0
     first = True
     i = 0
     while i < len(words):
-        word, bold = words[i]
-        units = frag_parts(word, bold)
-        ww = sum(ulen(t, b) for t, b in units)
+        word, bold, wcolor = words[i]
+        units = frag_parts(word, bold, wcolor)
+        ww = sum(ulen(t, b) for t, b, c in units)
         if cur:
             sp = 0 if word[0] in NOSPACE_BEFORE else SPACE9
         else:
             sp = indent if first else 0
         if cur_w + sp + ww <= width:
             if sp:
-                cur.append((" ", False)); cur_w += sp; gaps += 1
+                cur.append((" ", False, None)); cur_w += sp; gaps += 1
             cur.extend(units); cur_w += ww
             first = False
             i += 1
@@ -97,17 +97,17 @@ def compose(para_segs, width, indent=9):
         # перенос слова
         remaining = width - cur_w - sp
         acc, best = 0.0, 0
-        widths = [ulen(t, b) for t, b in units]
+        widths = [ulen(t, b) for t, b, c in units]
         for k in range(1, len(units)):
             if len(units[k-1][0].rstrip("«»()")) >= 2 and acc + widths[k-1] + HYPH9 <= remaining:
                 acc += widths[k-1]; best = k
             else:
                 break
         if best and cur:
-            head = [(t + ("-" if j == best-1 else ""), b) for j, (t, b) in enumerate(units[:best])]
-            tail = [(t, b) for t, b in units[best:]]
+            head = [(t + ("-" if j == best-1 else ""), b, c) for j, (t, b, c) in enumerate(units[:best])]
+            tail = list(units[best:])
             if sp:
-                cur.append((" ", False)); cur_w += sp; gaps += 1
+                cur.append((" ", False, None)); cur_w += sp; gaps += 1
             cur.extend(head)
             lines.append((cur, cur_w + acc + HYPH9, gaps))
             cur, cur_w, gaps = tail, sum(widths[best:]), 0
@@ -120,17 +120,17 @@ def compose(para_segs, width, indent=9):
             continue
         # слово шире колонки
         acc, take = 0.0, 0
-        widths = [ulen(t, b) for t, b in units]
+        widths = [ulen(t, b) for t, b, c in units]
         for k in range(1, len(units)):
             if acc + widths[k-1] + HYPH9 <= width:
                 acc += widths[k-1]; take = k
             else:
                 break
         if take:
-            head = [(t + ("-" if j == take-1 else ""), b) for j, (t, b) in enumerate(units[:take])]
+            head = [(t + ("-" if j == take-1 else ""), b, c) for j, (t, b, c) in enumerate(units[:take])]
             tail = units[take:]
             lines.append((head, acc + HYPH9, 0))
-            words[i] = ("".join(t for t, b in tail), bold)
+            words[i] = ("".join(t for t, b, c in tail), bold, wcolor)
             continue
         lines.append((units, ww, 0))
         i += 1
@@ -150,19 +150,19 @@ class Col:
         if self.y + 9.6 > self.y1:
             return False
         base = self.y + 9.6
-        units = [(t, b) for t, b in line if t != " "]
-        spaces = [j for j, (t, b) in enumerate(line) if t == " "]
+        units = [(t, b, c) for t, b, c in line if t != " "]
+        spaces = [j for j, (t, b, c) in enumerate(line) if t == " "]
         if gaps and len(spaces) == gaps and not last_of_par:
             extra = min((self.width - natural) / gaps, 2.6) if gaps else 0
         else:
             extra = 0
         cx = self.x
-        for j, (t, b) in enumerate(line):
+        for j, (t, b, c) in enumerate(line):
             if t == " ":
                 cx += SPACE9 + extra
                 continue
             self.page.insert_text((cx, base), t, fontname="latob" if b else "lato",
-                                  fontsize=9, color=self.color)
+                                  fontsize=9, color=c if c else self.color)
             cx += ulen(t, b)
         self.y += self.leading
         return True
@@ -181,20 +181,25 @@ def put_paras(cols, paras, color=None):
                 raise RuntimeError("колонка не приняла строку (абзац %d)" % pi)
             li += 1
 
-def para(text, bolds=()):
-    segs = [(text, False)]
+def _split(segs, marker, bold, color):
+    ns = []
+    for t, bo, co in segs:
+        if bo or co is not None:
+            ns.append((t, bo, co)); continue
+        parts = t.split(marker)
+        for k, p in enumerate(parts):
+            if p:
+                ns.append((p, False, None))
+            if k < len(parts) - 1:
+                ns.append((marker, bold, color))
+    return ns
+
+def para(text, bolds=(), accents=()):
+    segs = [(text, False, None)]
     for b in bolds:
-        ns = []
-        for t, bo in segs:
-            if bo:
-                ns.append((t, bo)); continue
-            parts = t.split(b)
-            for k, p in enumerate(parts):
-                if p:
-                    ns.append((p, False))
-                if k < len(parts) - 1:
-                    ns.append((b, True))
-        segs = ns
+        segs = _split(segs, b, True, None)
+    for a in accents:
+        segs = _split(segs, a, True, ACCENT)
     return segs
 
 def spaced(s):
@@ -229,12 +234,14 @@ P2 = para("О том, что сдвиг произошел, говорят ци�
           "тонн в год. В реестр включены 24 предприятия, и их число продолжает расти: по данным на "
           "середину 2026 года, РЭО уже подтвердил информацию о 28 предприятиях с суммарной "
           "мощностью 575 тысяч тонн.",
-          bolds=("более чем в пять раз", "525 тысяч тонн", "575 тысяч тонн"))
+          bolds=("24 предприятия",),
+          accents=("более чем в пять раз", "525 тысяч тонн", "575 тысяч тонн"))
 P3 = para("Лидером с огромным отрывом остается Центральный федеральный округ: здесь образуется около "
           "233,8 тысячи тонн изношенных шин в год, а установленные мощности достигают 311,2 тысячи "
           "тонн. Уровень утилизации — 92%. Близость к Москве и Подмосковью обеспечивает и огромный "
           "объем образования отходов, и платежеспособный спрос на продукцию переработки — от крошки "
-          "для спортивных площадок до модификаторов для дорожного строительства.", bolds=("92%",))
+          "для спортивных площадок до модификаторов для дорожного строительства.",
+          bolds=("233,8 тысячи тонн", "311,2 тысячи тонн"), accents=("92%",))
 P4 = para("Шина — тяжелый и объемный отход, перевозить ее на тысячи километров нерентабельно, поэтому "
           "региональные кейсы заслуживают особого внимания. Одна из крупнейших хабаровских компаний "
           "вложила около 100 млн рублей в переработку шин карьерных машин и БелАЗов — первое "
@@ -246,14 +253,15 @@ P4 = para("Шина — тяжелый и объемный отход, пере�
           "защитные брызговики. Проект получил сопровождение краевого Агентства привлечения "
           "инвестиций по принципу одного окна; в планах — переработка легковых шин и производство "
           "металлической крошки для пескоструйных аппаратов.",
-          bolds=("первое подобное производство на Дальнем Востоке",))
+          bolds=("первое подобное производство на Дальнем Востоке",),
+          accents=("около 100 млн рублей",))
 P5 = para("Пока одни регионы строят заводы, другие учат жителей правильно обращаться с отходами. "
           "В Екатеринбурге с 20 июня 2026 года работает мобильный пункт приема шин: за несколько "
           "месяцев жители сдали более 8,5 тонны — свыше 200 комплектов. Это может показаться "
           "мелочью, но такие акции формируют привычку: шину не выбрасывают в контейнер для бытовых "
           "отходов (покрышки относятся к IV классу опасности), а несут в специальный пункт. Без "
           "этой культуры сбора даже самые мощные заводы останутся без сырья.",
-          bolds=("IV классу опасности",))
+          accents=("более 8,5 тонны", "свыше 200 комплектов", "IV классу опасности"))
 P6 = para("Главный вопрос любой переработки — не «как собрать», а «кому продать». В европейской части "
           "страны все более значимым становится модификация битума. Ежегодно в России производится "
           "около 7,8 млн тонн дорожного битума, из них немодифицированного — около 6 млн тонн. "
@@ -263,7 +271,8 @@ P6 = para("Главный вопрос любой переработки — н�
           "сырья находится не далее 30 км от участка. Это правило создает стимул размещать мощности "
           "там, где идет дорожное строительство, — и объясняет, почему в Центральном округе "
           "утилизация достигла 92%.",
-          bolds=("до 600 тысяч тонн в год", "не далее 30 км"))
+          bolds=("7,8 млн тонн",),
+          accents=("до 600 тысяч тонн в год", "не далее 30 км"))
 P7 = para("Одна из проблем — «серая» утилизация: часть шин перерабатывается нелегально, без "
           "соблюдения экологических норм. Диалог между производителями шин и утилизаторами, "
           "который активно развивается в 2026 году, призван вытеснить «серый» сектор и выстроить "
@@ -296,6 +305,16 @@ rubric(page, dark=True)
 page.insert_image(pymupdf.Rect(45, 57, 550, 390), filename="tires_hero.jpg")
 page.draw_rect(pymupdf.Rect(0, 57, W, 107), fill=DARK, color=None, fill_opacity=0.55)
 page.draw_rect(pymupdf.Rect(0, 322, W, 391), fill=DARK, color=None, fill_opacity=0.75)
+
+# стат-плашки на фото (крупные числа, как в примерах)
+page.draw_rect(pymupdf.Rect(408, 236, 550, 322), radius=0.14, fill=ACCENT, color=None)
+page.insert_text((426, 292), "×5", fontname="unib", fontsize=46, color=WHITE)
+page.insert_text((426, 307), "рост мощностей", fontname="latom", fontsize=8.5, color=WHITE)
+page.insert_text((426, 317), "переработки за 10 лет", fontname="latom", fontsize=8.5, color=WHITE)
+page.draw_rect(pymupdf.Rect(248, 236, 392, 322), radius=0.14, fill=DARK, color=None, fill_opacity=0.82)
+page.insert_text((264, 288), "575", fontname="unib", fontsize=40, color=WHITE)
+page.insert_text((264, 305), "тыс. тонн — мощность", fontname="latom", fontsize=8.5, color=ACCENT)
+page.insert_text((264, 315), "в реестре РЭО, 2026", fontname="latom", fontsize=8.5, color=ACCENT)
 
 page.insert_text((45, 381), "СТАРЫЕ ШИНЫ —", fontname="unib", fontsize=40, color=WHITE)
 page.insert_text((45, 432), "ЦЕННЫЙ РЕСУРС", fontname="unib", fontsize=40, color=ACCENT)
@@ -346,13 +365,22 @@ page.insert_text((238, 78), spaced("ШИНА ВТОРОЙ ЖИЗНИ"), fontname
 for i, (num, label) in enumerate(CARDS):
     r, c = divmod(i, 2)
     x0 = 238 + c * 148
-    y0 = 92 + r * 54
-    page.draw_rect(pymupdf.Rect(x0, y0, x0 + 140, y0 + 46), radius=0.12,
-                   fill=WHITE, color=None, fill_opacity=0.12)
-    page.draw_rect(pymupdf.Rect(x0 + 12, y0 + 14, x0 + 15, y0 + 17), fill=ACCENT, color=None)
-    page.insert_text((x0 + 22, y0 + 20), num, fontname="unim", fontsize=13, color=WHITE)
+    y0 = 92 + r * 56
+    hot = i in (0, 3)
+    if hot:
+        page.draw_rect(pymupdf.Rect(x0, y0, x0 + 140, y0 + 48), radius=0.12, fill=ACCENT, color=None)
+        nx = x0 + 12
+    else:
+        page.draw_rect(pymupdf.Rect(x0, y0, x0 + 140, y0 + 48), radius=0.12,
+                       fill=WHITE, color=None, fill_opacity=0.12)
+        page.draw_rect(pymupdf.Rect(x0 + 12, y0 + 12, x0 + 15, y0 + 15), fill=ACCENT, color=None)
+        nx = x0 + 22
+    fs = 17
+    while MEAS["unisb"].text_length(num, fs) > (116 if hot else 108) and fs > 11:
+        fs -= 1
+    page.insert_text((nx, y0 + 27), num, fontname="unisb", fontsize=fs, color=WHITE)
     for k, ln in enumerate(label.split("\n")):
-        page.insert_text((x0 + 12, y0 + 33 + k*9), ln, fontname="latom", fontsize=7.2, color=WHITE)
+        page.insert_text((x0 + 12, y0 + 38 + k*9), ln, fontname="latom", fontsize=7.2, color=WHITE)
 
 footer(page, dark=False, num=29)
 
